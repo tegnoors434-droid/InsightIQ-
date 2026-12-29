@@ -1,13 +1,14 @@
 
 from pathlib import Path
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 
-# ==========================================
+
+# =====================================================
 # 1. PROJECT CONFIGURATION
-# ==========================================
+# =====================================================
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "cleaned" / "online_retail_cleaned.csv"
@@ -19,9 +20,10 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# ==========================================
+
+# =====================================================
 # 2. CUSTOM CSS
-# ==========================================
+# =====================================================
 
 st.markdown("""
 <style>
@@ -66,16 +68,14 @@ st.markdown("""
     div[data-testid="stMetricLabel"] {
         color: #94a3b8;
     }
-    div[data-testid="stMetricValue"] {
-    color: #60a5fa;
-    font-weight: 700;
-    font-size: clamp(18px, 2vw, 27px);
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
 
-    
-    
+    div[data-testid="stMetricValue"] {
+        color: #60a5fa;
+        font-weight: 700;
+        font-size: clamp(18px, 2vw, 27px);
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 
     .footer {
         text-align: center;
@@ -90,73 +90,143 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# ==========================================
-# 3. LOAD DATA
-# ==========================================
 
-@st.cache_data
+# =====================================================
+# 3. LOAD AND PREPROCESS DATA
+# =====================================================
+
+@st.cache_data(show_spinner="Loading sales dataset...")
 def load_data(path):
-    data = pd.read_csv(path)
 
-    data.columns = data.columns.str.strip().str.lower()
+    data = pd.read_csv(path, low_memory=False)
 
-    data["invoice_date"] = pd.to_datetime(
-        data["invoice_date"], errors="coerce"
+    data.columns = (
+        data.columns
+        .str.strip()
+        .str.lower()
     )
 
-    if "sales_amount" in data.columns:
-        data["revenue"] = pd.to_numeric(
-            data["sales_amount"], errors="coerce"
+    # Convert invoice date
+    if "invoice_date" in data.columns:
+        data["invoice_date"] = pd.to_datetime(
+            data["invoice_date"],
+            errors="coerce"
         )
+
+    # Convert numeric columns
+    for column in ["quantity", "unit_price", "sales_amount"]:
+        if column in data.columns:
+            data[column] = pd.to_numeric(
+                data[column],
+                errors="coerce"
+            )
+
+    # Calculate revenue
+    if "sales_amount" in data.columns:
+        data["revenue"] = data["sales_amount"]
+
     elif "revenue" in data.columns:
         data["revenue"] = pd.to_numeric(
-            data["revenue"], errors="coerce"
-        )
-    else:
-        data["revenue"] = (
-            pd.to_numeric(data["quantity"], errors="coerce") *
-            pd.to_numeric(data["unit_price"], errors="coerce")
+            data["revenue"],
+            errors="coerce"
         )
 
-    data["quantity"] = pd.to_numeric(
-        data["quantity"], errors="coerce"
-    )
+    elif {"quantity", "unit_price"}.issubset(data.columns):
+        data["revenue"] = (
+            data["quantity"] * data["unit_price"]
+        )
+
+    else:
+        raise ValueError(
+            "Dataset does not contain the columns required to calculate revenue."
+        )
 
     return data
 
 
+# Check dataset availability
 if not DATA_FILE.exists():
     st.error("Cleaned dataset not found.")
-    st.info("Run notebooks/02_data_cleaning.ipynb first.")
+    st.write("Expected dataset location:")
+    st.code(str(DATA_FILE))
+    st.info(
+        "Check that online_retail_cleaned.csv exists "
+        "inside data/cleaned/ in your GitHub repository."
+    )
     st.stop()
 
-df = load_data(DATA_FILE)
 
-required = ["invoice", "customer_id", "country",
-            "invoice_date", "quantity", "revenue"]
+# Load dataset safely
+try:
+    df = load_data(DATA_FILE)
 
-missing = [col for col in required if col not in df.columns]
-
-if missing:
-    st.error(f"Missing required columns: {missing}")
+except Exception as error:
+    st.error("Unable to load the sales dataset.")
+    st.exception(error)
     st.stop()
 
-# Use the project's existing valid-sales flag.
+
+# =====================================================
+# 4. VALIDATE DATA
+# =====================================================
+
+required_columns = [
+    "invoice",
+    "customer_id",
+    "country",
+    "invoice_date",
+    "quantity",
+    "revenue"
+]
+
+missing_columns = [
+    column for column in required_columns
+    if column not in df.columns
+]
+
+if missing_columns:
+    st.error(
+        f"Missing required dataset columns: {missing_columns}"
+    )
+    st.stop()
+
+
+# =====================================================
+# 5. FILTER VALID SALES
+# =====================================================
+
 if "is_valid_sale" in df.columns:
-    sales = df[df["is_valid_sale"].astype(str).str.lower().isin(
-        ["true", "1"]
-    )].copy()
+
+    valid_mask = (
+        df["is_valid_sale"]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .isin(["true", "1"])
+    )
+
+    sales = df[valid_mask].copy()
+
 else:
+
     sales = df[
         (df["quantity"] > 0) &
         (df["revenue"] > 0)
     ].copy()
 
-sales = sales.dropna(subset=["invoice_date", "country"])
 
-# ==========================================
-# 4. SIDEBAR FILTERS
-# ==========================================
+sales = sales.dropna(
+    subset=["invoice_date", "country", "revenue"]
+)
+
+if sales.empty:
+    st.error("No valid sales records were found in the dataset.")
+    st.stop()
+
+
+# =====================================================
+# 6. SIDEBAR FILTERS
+# =====================================================
 
 st.sidebar.markdown("## 📊 InsightIQ")
 st.sidebar.caption("E-Commerce Intelligence Platform")
@@ -164,7 +234,9 @@ st.sidebar.divider()
 
 st.sidebar.markdown("### Dashboard Filters")
 
-countries = sorted(sales["country"].dropna().unique())
+countries = sorted(
+    sales["country"].dropna().unique().tolist()
+)
 
 selected_country = st.sidebar.selectbox(
     "Select Country",
@@ -183,25 +255,39 @@ date_range = st.sidebar.date_input(
 
 filtered = sales.copy()
 
+# Country filter
 if selected_country != "All Countries":
+
     filtered = filtered[
         filtered["country"] == selected_country
     ]
 
-if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
-    start_date, end_date = date_range
+# Date filter
+if isinstance(date_range, (tuple, list)):
+
+    if len(date_range) == 2:
+
+        start_date, end_date = date_range
+
+        filtered = filtered[
+            (filtered["invoice_date"].dt.date >= start_date) &
+            (filtered["invoice_date"].dt.date <= end_date)
+        ]
+
+elif date_range:
 
     filtered = filtered[
-        (filtered["invoice_date"].dt.date >= start_date) &
-        (filtered["invoice_date"].dt.date <= end_date)
+        filtered["invoice_date"].dt.date == date_range
     ]
+
 
 st.sidebar.divider()
 st.sidebar.caption("InsightIQ | Business Intelligence")
 
-# ==========================================
-# 5. HEADER
-# ==========================================
+
+# =====================================================
+# 7. HEADER
+# =====================================================
 
 st.markdown(
     '<div class="main-title">📊 InsightIQ</div>',
@@ -217,22 +303,31 @@ st.markdown(
 
 st.markdown("---")
 
+
 if filtered.empty:
-    st.warning("No sales data available for the selected filters.")
+    st.warning(
+        "No sales data available for the selected filters. "
+        "Please change your filters."
+    )
     st.stop()
 
-# ==========================================
-# 6. KPI CALCULATIONS
-# ==========================================
+
+# =====================================================
+# 8. KPI CALCULATIONS
+# =====================================================
 
 total_revenue = filtered["revenue"].sum()
+
 total_orders = filtered["invoice"].nunique()
+
 total_customers = filtered["customer_id"].nunique()
+
 units_sold = filtered["quantity"].sum()
 
-# ==========================================
-# 7. KPI DISPLAY
-# ==========================================
+
+# =====================================================
+# 9. KPI DISPLAY
+# =====================================================
 
 st.markdown(
     '<div class="section-title">Business Overview</div>',
@@ -263,9 +358,10 @@ c4.metric(
 
 st.markdown("---")
 
-# ==========================================
-# 8. MONTHLY REVENUE ANALYSIS
-# ==========================================
+
+# =====================================================
+# 10. MONTHLY REVENUE ANALYSIS
+# =====================================================
 
 st.markdown(
     '<div class="section-title">📈 Revenue Performance</div>',
@@ -274,7 +370,10 @@ st.markdown(
 
 monthly = (
     filtered.groupby(
-        pd.Grouper(key="invoice_date", freq="MS")
+        pd.Grouper(
+            key="invoice_date",
+            freq="MS"
+        )
     )["revenue"]
     .sum()
     .reset_index()
@@ -297,14 +396,23 @@ fig_monthly.update_layout(
     plot_bgcolor="#111827",
     font_color="#e2e8f0",
     height=430,
-    margin=dict(l=20, r=20, t=60, b=20)
+    margin=dict(
+        l=20,
+        r=20,
+        t=60,
+        b=20
+    )
 )
 
-st.plotly_chart(fig_monthly, use_container_width=True)
+st.plotly_chart(
+    fig_monthly,
+    width="stretch"
+)
 
-# ==========================================
-# 9. COUNTRY PERFORMANCE
-# ==========================================
+
+# =====================================================
+# 11. COUNTRY PERFORMANCE
+# =====================================================
 
 st.markdown(
     '<div class="section-title">🌍 Geographical Performance</div>',
@@ -321,6 +429,7 @@ country_data = (
 left, right = st.columns(2)
 
 with left:
+
     fig_country = px.bar(
         country_data.sort_values("revenue"),
         x="revenue",
@@ -338,9 +447,14 @@ with left:
         height=430
     )
 
-    st.plotly_chart(fig_country, use_container_width=True)
+    st.plotly_chart(
+        fig_country,
+        width="stretch"
+    )
+
 
 with right:
+
     fig_pie = px.pie(
         country_data,
         names="country",
@@ -357,11 +471,15 @@ with right:
         height=430
     )
 
-    st.plotly_chart(fig_pie, use_container_width=True)
+    st.plotly_chart(
+        fig_pie,
+        width="stretch"
+    )
 
-# ==========================================
-# 10. TOP PRODUCTS
-# ==========================================
+
+# =====================================================
+# 12. TOP PRODUCTS
+# =====================================================
 
 st.markdown(
     '<div class="section-title">🏆 Product Performance</div>',
@@ -369,6 +487,7 @@ st.markdown(
 )
 
 if "description" in filtered.columns:
+
     products = (
         filtered.groupby("description")["revenue"]
         .sum()
@@ -376,28 +495,44 @@ if "description" in filtered.columns:
         .reset_index()
     )
 
-    fig_products = px.bar(
-        products.sort_values("revenue"),
-        x="revenue",
-        y="description",
-        orientation="h",
-        title="Top 10 Products by Revenue",
-        color="revenue",
-        color_continuous_scale="Teal"
+    products = products.dropna(
+        subset=["description"]
     )
 
-    fig_products.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#111827",
-        plot_bgcolor="#111827",
-        height=480
+    if not products.empty:
+
+        fig_products = px.bar(
+            products.sort_values("revenue"),
+            x="revenue",
+            y="description",
+            orientation="h",
+            title="Top 10 Products by Revenue",
+            color="revenue",
+            color_continuous_scale="Teal"
+        )
+
+        fig_products.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="#111827",
+            plot_bgcolor="#111827",
+            height=480
+        )
+
+        st.plotly_chart(
+            fig_products,
+            width="stretch"
+        )
+
+else:
+
+    st.info(
+        "Product descriptions are not available in this dataset."
     )
 
-    st.plotly_chart(fig_products, use_container_width=True)
 
-# ==========================================
-# 11. BUSINESS INSIGHTS
-# ==========================================
+# =====================================================
+# 13. BUSINESS INSIGHTS
+# =====================================================
 
 st.markdown(
     '<div class="section-title">💡 Business Insights</div>',
@@ -405,39 +540,57 @@ st.markdown(
 )
 
 avg_order_value = (
-    total_revenue / total_orders if total_orders else 0
+    total_revenue / total_orders
+    if total_orders else 0
 )
 
 avg_customer_revenue = (
-    total_revenue / total_customers if total_customers else 0
+    total_revenue / total_customers
+    if total_customers else 0
 )
 
 i1, i2 = st.columns(2)
 
 with i1:
-    st.metric("Average Order Value", f"{avg_order_value:,.2f}")
+
+    st.metric(
+        "Average Order Value",
+        f"{avg_order_value:,.2f}"
+    )
 
 with i2:
+
     st.metric(
         "Average Revenue per Customer",
         f"{avg_customer_revenue:,.2f}"
     )
 
+
 if not country_data.empty:
+
+    highest_country = country_data.iloc[0]["country"]
+
     st.info(
         f"Your highest-revenue country in the selected period is "
-        f"**{country_data.iloc[0]['country']}**."
+        f"**{highest_country}**."
     )
 
-# ==========================================
-# 12. DATA PREVIEW
-# ==========================================
+
+# =====================================================
+# 14. DATA PREVIEW
+# =====================================================
 
 with st.expander("View Filtered Sales Data"):
+
     st.dataframe(
         filtered.head(100),
-        use_container_width=True
+        width="stretch"
     )
+
+
+# =====================================================
+# 15. FOOTER
+# =====================================================
 
 st.markdown("---")
 
@@ -448,3 +601,4 @@ st.markdown(
     '</div>',
     unsafe_allow_html=True
 )
+
