@@ -1,0 +1,1 @@
+Create the Power BI report in Power BI Desktop and save the actual file here as InsightIQ_Dashboard.pbix. A PBIX file cannot be pre-created from a folder scaffold.

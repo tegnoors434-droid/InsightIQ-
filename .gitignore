@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.env
+*.py[cod]
+.DS_Store
+
+
+
+!data/raw/.gitkeep
+!data/cleaned/.gitkeep
+!data/processed/.gitkeep
+# Python environment
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Temporary files
+.DS_Store
+*.log
